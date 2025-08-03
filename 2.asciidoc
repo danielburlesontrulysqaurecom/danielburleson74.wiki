@@ -1,0 +1,392 @@
+import React, { useState, useEffect } from 'react';
+
+// Main App component
+const App = () => {
+  // State for wiki content
+  const [wikiContent, setWikiContent] = useState('');
+  const [loadingWiki, setLoadingWiki] = useState(true);
+  const [wikiError, setWikiError] = useState(null);
+
+  // State for Gemini API generated summary
+  const [summary, setSummary] = useState('');
+  const [loadingSummary, setLoadingSummary] = useState(false);
+  const [summaryError, setSummaryError] = useState(null);
+
+  // State for Gemini API generated quiz
+  const [quiz, setQuiz] = useState('');
+  const [loadingQuiz, setLoadingQuiz] = useState(false);
+  const [quizError, setQuizError] = useState(null);
+
+  // New state to track if marked.js has loaded
+  const [isMarkedLoaded, setIsMarkedLoaded] = useState(false);
+
+  // Function to perform exponential backoff for API calls
+  const exponentialBackoffFetch = async (url, options, retries = 3, delay = 1000) => {
+    for (let i = 0; i < retries; i++) {
+      try {
+        const response = await fetch(url, options);
+        if (response.status === 429 && i < retries - 1) { // Too Many Requests
+          console.warn(`Rate limit hit, retrying in ${delay}ms...`);
+          await new Promise(res => setTimeout(res, delay));
+          delay *= 2; // Double the delay for the next retry
+          continue;
+        }
+        return response;
+      } catch (error) {
+        if (i < retries - 1) {
+          console.error(`Fetch failed, retrying in ${delay}ms:`, error);
+          await new Promise(res => setTimeout(res, delay));
+          delay *= 2;
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw new Error("Max retries exceeded for fetch operation.");
+  };
+
+  // Effect to load marked.js dynamically and set its loaded state
+  useEffect(() => {
+    const script = document.createElement('script');
+    script.src = "https://cdn.jsdelivr.net/npm/marked/marked.min.js";
+    script.onload = () => {
+      setIsMarkedLoaded(true);
+      console.log("marked.js loaded successfully.");
+    };
+    script.onerror = () => {
+      console.error("Failed to load marked.js");
+      // Optionally, set an error state for marked.js loading
+    };
+    document.body.appendChild(script);
+
+    // Cleanup function to remove the script when the component unmounts
+    return () => {
+      if (document.body.contains(script)) {
+        document.body.removeChild(script);
+      }
+    };
+  }, []); // Run once on mount
+
+  // Effect to set initial default wiki content
+  useEffect(() => {
+    setLoadingWiki(true);
+    try {
+      const defaultMarkdown = `
+# Welcome to the Wiki!
+
+This is a **placeholder** for your wiki content.
+
+## Getting Started
+* Edit this page to add your own information.
+* Use Markdown syntax for formatting.
+
+### Example List
+1.  First item
+2.  Second item
+    * Sub-item A
+    * Sub-item B
+3.  Third item
+
+\`\`\`javascript
+// Example code block
+function greet(name) {
+  console.log(\`Hello, \${name}!\`);
+}
+greet("World");
+\`\`\`
+
+You can add images:
+![Placeholder Image](https://placehold.co/400x200/ADD8E6/000000?text=Your+Image+Here)
+
+And links:
+[Visit Google](https://www.google.com)
+      `;
+      setWikiContent(defaultMarkdown);
+      setWikiError(null); // Clear any previous errors
+    } catch (err) {
+      console.error("Error setting default wiki content:", err);
+      setWikiError("Failed to load wiki content. Please try again later.");
+      setWikiContent(''); // Clear content on error
+    } finally {
+      setLoadingWiki(false);
+    }
+  }, []); // Empty dependency array means this effect runs once on mount
+
+  /**
+   * Generates a summary of the markdown content using the Gemini API.
+   */
+  const generateSummary = async () => {
+    if (!wikiContent) {
+      setSummaryError("No content to summarize. Please ensure wiki content is loaded.");
+      return;
+    }
+
+    setLoadingSummary(true);
+    setSummaryError(null);
+    setSummary('');
+
+    try {
+      const prompt = `Summarize the following text concisely:\n\n${wikiContent}`;
+      let chatHistory = [];
+      chatHistory.push({ role: "user", parts: [{ text: prompt }] });
+      const payload = { contents: chatHistory };
+      const apiKey = ""; // Canvas will provide this at runtime
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+
+      const response = await exponentialBackoffFetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (!response.ok) {
+        throw new Error(`Gemini API HTTP error! status: ${response.status}`);
+      }
+
+      const result = await response.json();
+      if (result.candidates && result.candidates.length > 0 &&
+          result.candidates[0].content && result.candidates[0].content.parts &&
+          result.candidates[0].content.parts.length > 0) {
+        const text = result.candidates[0].content.parts[0].text;
+        setSummary(text);
+      } else {
+        setSummaryError("No summary found in the API response.");
+      }
+    } catch (err) {
+      console.error("Failed to generate summary:", err);
+      setSummaryError(`Failed to generate summary: ${err.message}`);
+    } finally {
+      setLoadingSummary(false);
+    }
+  };
+
+  /**
+   * Generates a short quiz based on the markdown content using the Gemini API.
+   */
+  const generateQuiz = async () => {
+    if (!wikiContent) {
+      setQuizError("No content to generate a quiz from. Please ensure wiki content is loaded.");
+      return;
+    }
+
+    setLoadingQuiz(true);
+    setQuizError(null);
+    setQuiz('');
+
+    try {
+      const prompt = `Generate a short, multiple-choice quiz (3-5 questions) based on the following text. Provide the question, options (A, B, C, D), and the correct answer. Format it clearly for display.\n\n${wikiContent}`;
+      let chatHistory = [];
+      chatHistory.push({ role: "user", parts: [{ text: prompt }] });
+      const payload = { contents: chatHistory };
+      const apiKey = ""; // Canvas will provide this at runtime
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+
+      const response = await exponentialBackoffFetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (!response.ok) {
+        throw new Error(`Gemini API HTTP error! status: ${response.status}`);
+      }
+
+      const result = await response.json();
+      if (result.candidates && result.candidates.length > 0 &&
+          result.candidates[0].content && result.candidates[0].content.parts &&
+          result.candidates[0].content.parts.length > 0) {
+        const text = result.candidates[0].content.parts[0].text;
+        setQuiz(text);
+      } else {
+        setQuizError("No quiz found in the API response.");
+      }
+    } catch (err) {
+      console.error("Failed to generate quiz:", err);
+      setQuizError(`Failed to generate quiz: ${err.message}`);
+    } finally {
+      setLoadingQuiz(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-100 flex flex-col items-center p-4 sm:p-6 md:p-8 font-sans">
+      <script src="https://cdn.tailwindcss.com"></script>
+      {/* Tailwind CSS configuration for Inter font and rounded corners */}
+      <style>
+        {`
+          @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+          body {
+            font-family: 'Inter', sans-serif;
+          }
+          .rounded-lg {
+            border-radius: 0.5rem;
+          }
+          .rounded-xl {
+            border-radius: 0.75rem;
+          }
+          .rounded-2xl {
+            border-radius: 1rem;
+          }
+          .markdown-body h1 {
+            font-size: 2.5rem;
+            font-weight: 700;
+            margin-bottom: 1rem;
+            padding-bottom: 0.5rem;
+            border-bottom: 2px solid #e2e8f0;
+          }
+          .markdown-body h2 {
+            font-size: 2rem;
+            font-weight: 600;
+            margin-top: 1.5rem;
+            margin-bottom: 0.75rem;
+            padding-bottom: 0.25rem;
+            border-bottom: 1px solid #e2e8f0;
+          }
+          .markdown-body h3 {
+            font-size: 1.5rem;
+            font-weight: 500;
+            margin-top: 1rem;
+            margin-bottom: 0.5rem;
+          }
+          .markdown-body p {
+            margin-bottom: 1rem;
+            line-height: 1.6;
+          }
+          .markdown-body ul, .markdown-body ol {
+            margin-bottom: 1rem;
+            padding-left: 1.5rem;
+          }
+          .markdown-body li {
+            margin-bottom: 0.5rem;
+          }
+          .markdown-body code {
+            background-color: #e2e8f0;
+            padding: 0.2em 0.4em;
+            border-radius: 0.25rem;
+            font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, Courier, monospace;
+          }
+          .markdown-body pre {
+            background-color: #2d3748; /* Darker background for code blocks */
+            color: #e2e8f0;
+            padding: 1rem;
+            border-radius: 0.5rem;
+            overflow-x: auto;
+            margin-bottom: 1rem;
+          }
+          .markdown-body pre code {
+            background-color: transparent;
+            padding: 0;
+            border-radius: 0;
+            color: inherit;
+          }
+          .markdown-body a {
+            color: #3182ce;
+            text-decoration: underline;
+          }
+          .markdown-body img {
+            max-width: 100%;
+            height: auto;
+            border-radius: 0.5rem;
+            margin-top: 1rem;
+            margin-bottom: 1rem;
+          }
+        `}
+      </style>
+
+      <header className="w-full max-w-4xl bg-white shadow-lg rounded-2xl p-6 mb-8 text-center">
+        <h1 className="text-4xl font-bold text-gray-800">My Personal Wiki</h1>
+        <p className="text-gray-600 mt-2">A simple, local wiki viewer.</p>
+      </header>
+
+      <main className="w-full max-w-4xl bg-white shadow-lg rounded-2xl p-6">
+        {loadingWiki ? (
+          <div className="flex justify-center items-center h-48">
+            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-gray-900"></div>
+            <p className="ml-4 text-gray-700">Loading wiki content...</p>
+          </div>
+        ) : wikiError ? (
+          <div className="text-red-600 text-center p-4 bg-red-100 rounded-lg">
+            <p className="font-semibold">Error:</p>
+            <p>{wikiError}</p>
+            <p className="mt-2">Please ensure the content source is valid or try again.</p>
+          </div>
+        ) : (
+          // Only render markdown if marked.js is loaded
+          isMarkedLoaded ? (
+            <div
+              className="markdown-body prose max-w-none" // 'prose' class from Tailwind Typography plugin
+              dangerouslySetInnerHTML={{ __html: window.marked.parse(wikiContent) }}
+            />
+          ) : (
+            <div className="flex justify-center items-center h-48">
+              <p className="ml-4 text-gray-700">Initializing markdown parser...</p>
+            </div>
+          )
+        )}
+
+        {/* LLM Feature Buttons */}
+        <div className="flex flex-col sm:flex-row gap-4 mt-6">
+          <button
+            onClick={generateSummary}
+            disabled={loadingSummary || !wikiContent || !isMarkedLoaded}
+            className="flex-grow bg-green-600 hover:bg-green-700 text-white font-semibold py-3 px-6 rounded-md shadow-md transition duration-300 ease-in-out
+                       disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2"
+          >
+            {loadingSummary ? 'Summarizing...' : 'Summarize Page ✨'}
+          </button>
+          <button
+            onClick={generateQuiz}
+            disabled={loadingQuiz || !wikiContent || !isMarkedLoaded}
+            className="flex-grow bg-purple-600 hover:bg-purple-700 text-white font-semibold py-3 px-6 rounded-md shadow-md transition duration-300 ease-in-out
+                       disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-purple-500 focus:ring-offset-2"
+          >
+            {loadingQuiz ? 'Generating Quiz...' : 'Generate Quiz ✨'}
+          </button>
+        </div>
+
+        {/* Summary Display Section */}
+        {summary && (
+          <div className="border border-gray-200 rounded-lg p-4 bg-blue-50 min-h-[100px] overflow-auto mt-6">
+            <h2 className="text-xl font-bold text-blue-800 mb-2">Summary:</h2>
+            <p className="text-gray-700 whitespace-pre-wrap">{summary}</p>
+          </div>
+        )}
+        {summaryError && (
+          <div className="text-red-600 bg-red-100 border border-red-200 p-3 rounded-md mt-6">
+            <p className="font-semibold">Error generating summary:</p>
+            <p>{summaryError}</p>
+          </div>
+        )}
+        {loadingSummary && (
+          <div className="flex justify-center items-center h-full mt-6">
+            <p className="text-gray-600 text-lg">Generating summary...</p>
+          </div>
+        )}
+
+        {/* Quiz Display Section */}
+        {quiz && (
+          <div className="border border-gray-200 rounded-lg p-4 bg-purple-50 min-h-[100px] overflow-auto mt-6">
+            <h2 className="text-xl font-bold text-purple-800 mb-2">Quiz:</h2>
+            <div className="markdown-body prose max-w-none">
+              <p className="text-gray-700 whitespace-pre-wrap">{quiz}</p>
+            </div>
+          </div>
+        )}
+        {quizError && (
+          <div className="text-red-600 bg-red-100 border border-red-200 p-3 rounded-md">
+            <p className="font-semibold">Error generating quiz:</p>
+            <p>{quizError}</p>
+          </div>
+        )}
+        {loadingQuiz && (
+          <div className="flex justify-center items-center h-full">
+            <p className="text-gray-600 text-lg">Generating quiz...</p>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+};
+
+export default App;
+### 
